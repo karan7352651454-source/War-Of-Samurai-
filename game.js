@@ -1,152 +1,324 @@
-// game.js - War of Samurai (Exact Frame Coordinates)
 
-const c = document.getElementById('c');
-const ctx = c.getContext('2d');
-function resize() { c.width = window.innerWidth; c.height = window.innerHeight; }
-resize(); window.addEventListener('resize', resize);
+// WAR OF SAMURAI - GAME.JS
+// Movement, jump, camera, background repeat, mobile controls
+// Required files: bg.png and sheet.png
 
-const keys = {left:false, right:false};
-function bind(id, down, up) {
-  const el = document.getElementById(id);
-  el.addEventListener('touchstart', e=>{e.preventDefault(); down();});
-  el.addEventListener('touchend', e=>{e.preventDefault(); up();});
-  el.addEventListener('mousedown', e=>{e.preventDefault(); down();});
-  el.addEventListener('mouseup', e=>{e.preventDefault(); up();});
-}
-bind('leftBtn', ()=>keys.left=true, ()=>keys.left=false);
-bind('rightBtn', ()=>keys.right=true, ()=>keys.right=false);
-document.getElementById('jumpBtn').addEventListener('touchstart', e=>{e.preventDefault(); playerJump();});
-document.getElementById('jumpBtn').addEventListener('mousedown', e=>{e.preventDefault(); playerJump();});
-document.getElementById('atkBtn').addEventListener('touchstart', e=>{e.preventDefault(); playerAttack();});
-document.getElementById('atkBtn').addEventListener('mousedown', e=>{e.preventDefault(); playerAttack();});
+(() => {
+"use strict";
 
-const bg = new Image(); bg.src = 'bg.png'; let bgLoaded = false;
-bg.onload = () => { bgLoaded = true; };
-const sheet = new Image(); sheet.src = 'sheet.png'; let sheetLoaded = false;
-sheet.onload = () => { sheetLoaded = true; };
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
 
-const GROUND_OFFSET = 70;
-const WORLD_WIDTH = 3000;
-let cameraX = 0;
+const bg = new Image();
+bg.src = "bg.png";
+
+const sheet = new Image();
+sheet.src = "sheet.png";
+
+let W, H, DPR, cameraX = 0;
+let lastTime = 0;
+let floorY = 0;
 
 const player = {
-  x: 200, y: 0, vy: 0, onGround: true, facing: 1,
-  hp: 100, state: 'idle', atkTimer: 0,
-  animTime: 0, frameIndex: 0
+  x: 220,
+  y: 0,
+  vy: 0,
+  speed: 280,
+  facing: 1,
+  onGround: true,
+  state: "idle",
+  frame: 0,
+  timer: 0
 };
 
-// Exact frame coords from ChatGPT analysis
+const keys = { left:false, right:false };
+
+const GRAVITY = 1900;
+const JUMP_POWER = 720;
+const CHARACTER_HEIGHT = 180;
+
+// Actual source rectangles from the new 1536x1024 sheet.
 const FRAMES = {
   idle: [
-    {x: 484, y: 41, w: 105, h: 130},
-    {x: 602, y: 43, w: 103, h: 128},
-    {x: 719, y: 41, w: 106, h: 130}
+    [27,10,141,183],
+    [186,10,131,183],
+    [332,10,139,183],
+    [488,11,132,182],
+    [637,11,124,182]
   ],
+
   run: [
-    {x: 892, y: 52, w: 117, h: 120},
-    {x: 1016, y: 53, w: 127, h: 120},
-    {x: 1146, y: 64, w: 114, h: 110},
-    {x: 1256, y: 78, w: 128, h: 100}
+    [16,235,128,152],
+    [162,235,131,153],
+    [315,235,141,155],
+    [469,238,135,145],
+    [613,241,139,149],
+    [795,249,129,141],
+    [938,237,111,147],
+    [1076,232,97,131],
+    [1195,231,131,159],
+    [1365,229,117,160]
   ],
+
   jump: [
-    {x: 778, y: 249, w: 145, h: 110},
-    {x: 921, y: 249, w: 112, h: 110}
+    [938,237,111,147],
+    [1076,232,97,131],
+    [1195,231,131,159],
+    [1365,229,117,160]
   ],
+
   fall: [
-    {x: 1049, y: 254, w: 110, h: 100},
-    {x: 1173, y: 258, w: 100, h: 100}
-  ],
-  attack: [
-    {x: 480, y: 470, w: 150, h: 130},
-    {x: 690, y: 470, w: 150, h: 130},
-    {x: 900, y: 470, w: 150, h: 130}
+    [1195,231,131,159],
+    [1365,229,117,160]
   ]
 };
 
-function playerJump() {
-  if (player.onGround && player.state !== 'attack') {
-    player.vy = -16; player.onGround = false; player.state = 'jump';
+const prepared = {};
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  W = window.innerWidth;
+  H = window.innerHeight;
+
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+
+  canvas.style.width = W + "px";
+  canvas.style.height = H + "px";
+
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+
+  floorY = H * 0.80;
+}
+
+window.addEventListener("resize", resize);
+resize();
+
+// Prepare transparent individual character frames.
+sheet.onload = () => {
+  for (const state in FRAMES) {
+    prepared[state] = FRAMES[state].map(rect => {
+      const [x,y,w,h] = rect;
+
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+
+      const g = c.getContext("2d");
+      g.drawImage(sheet,x,y,w,h,0,0,w,h);
+
+      return { image:c, width:w, height:h };
+    });
+  }
+};
+
+function bindHold(id,key) {
+  const el = document.getElementById(id);
+  if (!el) return;
+
+  el.addEventListener("pointerdown",e => {
+    e.preventDefault();
+    keys[key] = true;
+    el.setPointerCapture?.(e.pointerId);
+  });
+
+  const release = e => {
+    e.preventDefault();
+    keys[key] = false;
+  };
+
+  el.addEventListener("pointerup",release);
+  el.addEventListener("pointercancel",release);
+  el.addEventListener("lostpointercapture",() => {
+    keys[key] = false;
+  });
+}
+
+bindHold("leftBtn","left");
+bindHold("rightBtn","right");
+
+function jump() {
+  if (!player.onGround) return;
+
+  player.vy = -JUMP_POWER;
+  player.onGround = false;
+  player.state = "jump";
+  player.frame = 0;
+}
+
+const jumpBtn = document.getElementById("jumpBtn");
+
+if (jumpBtn) {
+  jumpBtn.addEventListener("pointerdown",e => {
+    e.preventDefault();
+    jump();
+  });
+}
+
+window.addEventListener("keydown",e => {
+  if (e.key === "ArrowLeft" || e.key === "a")
+    keys.left = true;
+
+  if (e.key === "ArrowRight" || e.key === "d")
+    keys.right = true;
+
+  if (e.key === "ArrowUp" || e.key === " ")
+    jump();
+});
+
+window.addEventListener("keyup",e => {
+  if (e.key === "ArrowLeft" || e.key === "a")
+    keys.left = false;
+
+  if (e.key === "ArrowRight" || e.key === "d")
+    keys.right = false;
+});
+
+window.addEventListener("blur",() => {
+  keys.left = false;
+  keys.right = false;
+});
+
+function update(dt) {
+
+  let moving = false;
+
+  if (keys.left) {
+    player.x -= player.speed * dt;
+    player.facing = -1;
+    moving = true;
+  }
+
+  if (keys.right) {
+    player.x += player.speed * dt;
+    player.facing = 1;
+    moving = true;
+  }
+
+  player.x = Math.max(50,player.x);
+
+  if (!player.onGround) {
+    player.vy += GRAVITY * dt;
+    player.y += player.vy * dt;
+
+    if (player.y <= 0) {
+      player.y = 0;
+      player.vy = 0;
+      player.onGround = true;
+      player.state = moving ? "run" : "idle";
+    } else {
+      player.state = player.vy < 0 ? "jump" : "fall";
+    }
+  } else {
+    player.state = moving ? "run" : "idle";
+  }
+
+  // Smooth camera follows the player.
+  const target = Math.max(0,player.x - W * 0.36);
+
+  cameraX += (target-cameraX) * Math.min(1,dt*7);
+
+  // Animation speed.
+  player.timer += dt;
+
+  const delay = player.state === "idle" ? 0.16 : 0.105;
+
+  if (player.timer >= delay) {
+    player.timer = 0;
+    player.frame++;
   }
 }
-function playerAttack() {
-  if (player.atkTimer <= 0) { player.atkTimer = 25; player.state = 'attack'; }
+
+function drawBackground() {
+
+  if (!bg.complete || !bg.naturalWidth) {
+    ctx.fillStyle = "#080d20";
+    ctx.fillRect(0,0,W,H);
+    return;
+  }
+
+  const tileW = H * bg.naturalWidth / bg.naturalHeight;
+
+  // Parallax scrolling and horizontal repeat.
+  const offset = -((cameraX * 0.65) % tileW);
+
+  for (let x = offset-tileW; x < W+tileW; x += tileW) {
+    ctx.drawImage(bg,x,0,tileW,H);
+  }
 }
 
 function drawPlayer() {
-  const gy = c.height - GROUND_OFFSET;
-  const screenX = player.x - cameraX;
-  const screenY = gy - player.y;
+
+  const list = prepared[player.state] || prepared.idle;
+
+  if (!list || !list.length) return;
+
+  const frame = list[player.frame % list.length];
+
+  const scale = CHARACTER_HEIGHT / frame.height;
+  const dw = frame.width * scale;
+  const dh = CHARACTER_HEIGHT;
+
+  const screenX = player.x-cameraX;
+  const screenY = floorY-player.y;
+
   ctx.save();
-  ctx.translate(screenX, screenY);
-  if (!player.onGround) {
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath(); ctx.ellipse(0, player.y, 30, 8, 0, 0, Math.PI*2); ctx.fill();
-  }
-  if (player.facing < 0) ctx.scale(-1, 1);
 
-  if (sheetLoaded) {
-    const frames = FRAMES[player.state] || FRAMES.idle;
-    const f = frames[player.frameIndex % frames.length];
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    const destH = 200;
-    const destW = (f.w / f.h) * destH;
-    ctx.drawImage(sheet, f.x, f.y, f.w, f.h, -destW/2, -destH + 10, destW, destH);
-  } else {
-    ctx.fillStyle = '#0a0a0f';
-    ctx.beginPath(); ctx.arc(0, -60, 15, 0, Math.PI*2); ctx.fill();
-    ctx.fillRect(-15, -50, 30, 50);
-  }
+  ctx.translate(screenX,screenY);
 
-  if (player.state === 'attack') {
-    const prog = 1 - (player.atkTimer / 25);
-    ctx.strokeStyle = `rgba(255,30,60,${1-prog})`;
-    ctx.lineWidth = 10;
-    ctx.shadowColor = '#ff1744'; ctx.shadowBlur = 25;
-    ctx.beginPath();
-    ctx.arc(45, -90, 70, -1.5 + prog*2.5, 0.5 + prog*2.5);
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-  }
+  if (player.facing === -1)
+    ctx.scale(-1,1);
+
+  // Ground shadow.
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath();
+  ctx.ellipse(0,3,30,7,0,0,Math.PI*2);
+  ctx.fill();
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  ctx.drawImage(
+    frame.image,
+    -dw/2,
+    -dh,
+    dw,
+    dh
+  );
+
   ctx.restore();
 }
 
-function update() {
-  if (player.state !== 'attack') {
-    if (keys.left) { player.x -= 4.5; player.facing = -1; player.state = 'run'; }
-    else if (keys.right) { player.x += 4.5; player.facing = 1; player.state = 'run'; }
-    else if (player.onGround) { player.state = 'idle'; }
-  }
-  player.x = Math.max(60, Math.min(WORLD_WIDTH - 60, player.x));
-  const targetCam = player.x - c.width * 0.35;
-  cameraX += (targetCam - cameraX) * 0.1;
-  cameraX = Math.max(0, Math.min(WORLD_WIDTH - c.width, cameraX));
-  if (!player.onGround) {
-    player.vy += 0.9; player.y -= player.vy;
-    if (player.y <= 0) { player.y = 0; player.vy = 0; player.onGround = true; player.state = 'idle'; }
-    else { player.state = player.vy < 0 ? 'jump' : 'fall'; }
-  }
-  if (player.atkTimer > 0) {
-    player.atkTimer--;
-    if (player.atkTimer === 0) player.state = 'idle';
-  }
-  player.animTime++;
-  if (player.animTime > 8) { player.frameIndex++; player.animTime = 0; }
+function drawHealth() {
+  const x = 18;
+  const y = 20;
+  const w = 170;
+  const h = 17;
+
+  ctx.fillStyle = "#101010";
+  ctx.fillRect(x-3,y-3,w+6,h+6);
+
+  ctx.fillStyle = "#00e5ff";
+  ctx.fillRect(x,y,w,h);
 }
 
-function loop() {
-  update();
-  if (bgLoaded) {
-    const bgW = c.height * (bg.width / bg.height);
-    const offset = -(cameraX % bgW);
-    ctx.drawImage(bg, offset, 0, bgW, c.height);
-    ctx.drawImage(bg, offset + bgW, 0, bgW, c.height);
-  } else {
-    ctx.fillStyle = '#0a0407'; ctx.fillRect(0, 0, c.width, c.height);
-  }
+function gameLoop(time) {
+
+  const dt = Math.min((time-lastTime)/1000 || 0,0.033);
+  lastTime = time;
+
+  update(dt);
+
+  ctx.clearRect(0,0,W,H);
+
+  drawBackground();
   drawPlayer();
-  ctx.fillStyle = '#000'; ctx.fillRect(20, 20, 160, 16);
-  ctx.fillStyle = '#00e5ff'; ctx.fillRect(22, 22, player.hp * 1.56, 12);
-  requestAnimationFrame(loop);
+  drawHealth();
+
+  requestAnimationFrame(gameLoop);
 }
-loop();
+
+requestAnimationFrame(gameLoop);
+
+})();
