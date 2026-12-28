@@ -1,3 +1,5 @@
+// game.js - War of Samurai (Exact Frame Coordinates)
+
 const c = document.getElementById('c');
 const ctx = c.getContext('2d');
 function resize() { c.width = window.innerWidth; c.height = window.innerHeight; }
@@ -33,6 +35,34 @@ const player = {
   animTime: 0, frameIndex: 0
 };
 
+// Exact frame coords from ChatGPT analysis
+const FRAMES = {
+  idle: [
+    {x: 484, y: 41, w: 105, h: 130},
+    {x: 602, y: 43, w: 103, h: 128},
+    {x: 719, y: 41, w: 106, h: 130}
+  ],
+  run: [
+    {x: 892, y: 52, w: 117, h: 120},
+    {x: 1016, y: 53, w: 127, h: 120},
+    {x: 1146, y: 64, w: 114, h: 110},
+    {x: 1256, y: 78, w: 128, h: 100}
+  ],
+  jump: [
+    {x: 778, y: 249, w: 145, h: 110},
+    {x: 921, y: 249, w: 112, h: 110}
+  ],
+  fall: [
+    {x: 1049, y: 254, w: 110, h: 100},
+    {x: 1173, y: 258, w: 100, h: 100}
+  ],
+  attack: [
+    {x: 480, y: 470, w: 150, h: 130},
+    {x: 690, y: 470, w: 150, h: 130},
+    {x: 900, y: 470, w: 150, h: 130}
+  ]
+};
+
 function playerJump() {
   if (player.onGround && player.state !== 'attack') {
     player.vy = -16; player.onGround = false; player.state = 'jump';
@@ -41,14 +71,6 @@ function playerJump() {
 function playerAttack() {
   if (player.atkTimer <= 0) { player.atkTimer = 25; player.state = 'attack'; }
 }
-
-const ROWS = {
-  idle: {y: 30, frames: 3},
-  run: {y: 230, frames: 4},
-  jump: {y: 430, frames: 2},
-  fall: {y: 630, frames: 2},
-  attack: {y: 830, frames: 3}
-};
 
 function drawPlayer() {
   const gy = c.height - GROUND_OFFSET;
@@ -63,15 +85,13 @@ function drawPlayer() {
   if (player.facing < 0) ctx.scale(-1, 1);
 
   if (sheetLoaded) {
-    const row = ROWS[player.state] || ROWS.idle;
-    const frameW = 90, frameH = 180;
-    const sx = 480 + (player.frameIndex % row.frames) * 110;
-    const sy = row.y;
+    const frames = FRAMES[player.state] || FRAMES.idle;
+    const f = frames[player.frameIndex % frames.length];
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     const destH = 200;
-    const destW = (frameW / frameH) * destH;
-    ctx.drawImage(sheet, sx, sy, frameW, frameH, -destW/2, -destH + 10, destW, destH);
+    const destW = (f.w / f.h) * destH;
+    ctx.drawImage(sheet, f.x, f.y, f.w, f.h, -destW/2, -destH + 10, destW, destH);
   } else {
     ctx.fillStyle = '#0a0a0f';
     ctx.beginPath(); ctx.arc(0, -60, 15, 0, Math.PI*2); ctx.fill();
