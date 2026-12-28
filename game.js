@@ -1,13 +1,10 @@
 
-// WAR OF SAMURAI - GAME.JS
-// Movement, jump, camera, background repeat, mobile controls
-// Required files: bg.png and sheet.png
-
 (() => {
 "use strict";
 
 const canvas = document.getElementById("c");
-const ctx = canvas.getContext("2d");
+const ctx = canvas.getContext("2d", {alpha:false});
+const hud = document.getElementById("hud");
 
 const bg = new Image();
 bg.src = "bg.png";
@@ -15,310 +12,361 @@ bg.src = "bg.png";
 const sheet = new Image();
 sheet.src = "sheet.png";
 
-let W, H, DPR, cameraX = 0;
-let lastTime = 0;
-let floorY = 0;
+let W=0,H=0,DPR=1,floorY=0,camera=0;
+let last=0,score=0,gameOver=false;
 
-const player = {
-  x: 220,
-  y: 0,
-  vy: 0,
-  speed: 280,
-  facing: 1,
-  onGround: true,
-  state: "idle",
-  frame: 0,
-  timer: 0
+const keys={left:false,right:false};
+
+const player={
+ x:220,y:0,vy:0,facing:1,
+ onGround:true,state:"idle",
+ frame:0,timer:0,hp:100,
+ dash:0,invincible:0
 };
 
-const keys = { left:false, right:false };
-
-const GRAVITY = 1900;
-const JUMP_POWER = 720;
-const CHARACTER_HEIGHT = 180;
-
-// Actual source rectangles from the new 1536x1024 sheet.
-const FRAMES = {
-  idle: [
-    [27,10,141,183],
-    [186,10,131,183],
-    [332,10,139,183],
-    [488,11,132,182],
-    [637,11,124,182]
-  ],
-
-  run: [
-    [16,235,128,152],
-    [162,235,131,153],
-    [315,235,141,155],
-    [469,238,135,145],
-    [613,241,139,149],
-    [795,249,129,141],
-    [938,237,111,147],
-    [1076,232,97,131],
-    [1195,231,131,159],
-    [1365,229,117,160]
-  ],
-
-  jump: [
-    [938,237,111,147],
-    [1076,232,97,131],
-    [1195,231,131,159],
-    [1365,229,117,160]
-  ],
-
-  fall: [
-    [1195,231,131,159],
-    [1365,229,117,160]
-  ]
+const obstacle={
+ x:850,
+ direction:-1,
+ speed:110,
+ radius:23
 };
 
-const prepared = {};
+const WORLD=5000;
+const GRAVITY=1750;
+const JUMP=680;
+const SPEED=260;
 
-function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
-
-  W = window.innerWidth;
-  H = window.innerHeight;
-
-  canvas.width = Math.round(W * DPR);
-  canvas.height = Math.round(H * DPR);
-
-  canvas.style.width = W + "px";
-  canvas.style.height = H + "px";
-
-  ctx.setTransform(DPR,0,0,DPR,0,0);
-
-  floorY = H * 0.80;
+function resize(){
+ DPR=Math.min(devicePixelRatio||1,1.5);
+ W=innerWidth;H=innerHeight;
+ canvas.width=Math.round(W*DPR);
+ canvas.height=Math.round(H*DPR);
+ ctx.setTransform(DPR,0,0,DPR,0,0);
+ floorY=H*.81;
 }
-
-window.addEventListener("resize", resize);
+addEventListener("resize",resize);
 resize();
 
-// Prepare transparent individual character frames.
-sheet.onload = () => {
-  for (const state in FRAMES) {
-    prepared[state] = FRAMES[state].map(rect => {
-      const [x,y,w,h] = rect;
+// Cache background after loading to avoid repeated scaling.
+let bgCache=null;
 
-      const c = document.createElement("canvas");
-      c.width = w;
-      c.height = h;
+function prepareBackground(){
+ if(!bg.complete||!bg.naturalWidth)return;
 
-      const g = c.getContext("2d");
-      g.drawImage(sheet,x,y,w,h,0,0,w,h);
+ const h=Math.round(H);
+ const w=Math.round(h*bg.naturalWidth/bg.naturalHeight);
 
-      return { image:c, width:w, height:h };
-    });
-  }
+ bgCache=document.createElement("canvas");
+ bgCache.width=w;
+ bgCache.height=h;
+
+ const bctx=bgCache.getContext("2d");
+ bctx.drawImage(bg,0,0,w,h);
+}
+bg.onload=prepareBackground;
+
+// Sprite sheet: 10 columns, 5 rows.
+// First row = idle, second row = run.
+const COLS=10;
+const CELL_W=153.6;
+const CELL_H=204.8;
+
+const frameCanvas=document.createElement("canvas");
+const frameCtx=frameCanvas.getContext("2d",{willReadFrequently:true});
+
+const animation={
+ idle:{row:0,count:10,delay:.13},
+ run:{row:1,count:10,delay:.085},
+ jump:{row:2,count:3,delay:.12},
+ fall:{row:2,count:3,delay:.12}
 };
 
-function bindHold(id,key) {
-  const el = document.getElementById(id);
-  if (!el) return;
+const frames={};
 
-  el.addEventListener("pointerdown",e => {
-    e.preventDefault();
-    keys[key] = true;
-    el.setPointerCapture?.(e.pointerId);
-  });
+sheet.onload=()=>{
+ frameCanvas.width=Math.ceil(CELL_W);
+ frameCanvas.height=Math.ceil(CELL_H);
 
-  const release = e => {
-    e.preventDefault();
-    keys[key] = false;
-  };
+ for(const state in animation){
+  const a=animation[state];
+  frames[state]=[];
 
-  el.addEventListener("pointerup",release);
-  el.addEventListener("pointercancel",release);
-  el.addEventListener("lostpointercapture",() => {
-    keys[key] = false;
-  });
+  for(let i=0;i<a.count;i++){
+   const sx=i*CELL_W;
+   const sy=a.row*CELL_H;
+
+   frameCtx.clearRect(0,0,frameCanvas.width,frameCanvas.height);
+   frameCtx.drawImage(sheet,sx,sy,CELL_W,CELL_H,
+     0,0,frameCanvas.width,frameCanvas.height);
+
+   const pixels=frameCtx.getImageData(
+     0,0,frameCanvas.width,frameCanvas.height
+   ).data;
+
+   let minX=frameCanvas.width,minY=frameCanvas.height;
+   let maxX=-1,maxY=-1;
+
+   for(let y=0;y<frameCanvas.height;y++){
+    for(let x=0;x<frameCanvas.width;x++){
+     if(pixels[(y*frameCanvas.width+x)*4+3]>25){
+      minX=Math.min(minX,x);
+      minY=Math.min(minY,y);
+      maxX=Math.max(maxX,x);
+      maxY=Math.max(maxY,y);
+     }
+    }
+   }
+
+   if(maxX<minX){
+    frames[state].push(null);
+    continue;
+   }
+
+   const crop=document.createElement("canvas");
+   crop.width=maxX-minX+1;
+   crop.height=maxY-minY+1;
+
+   crop.getContext("2d").drawImage(
+    frameCanvas,minX,minY,crop.width,crop.height,
+    0,0,crop.width,crop.height
+   );
+
+   frames[state].push(crop);
+  }
+ }
+};
+
+function bindHold(id,key){
+ const el=document.getElementById(id);
+ if(!el)return;
+
+ el.addEventListener("pointerdown",e=>{
+  e.preventDefault();
+  keys[key]=true;
+  el.setPointerCapture(e.pointerId);
+ });
+
+ const release=e=>{
+  e.preventDefault();
+  keys[key]=false;
+ };
+
+ el.addEventListener("pointerup",release);
+ el.addEventListener("pointercancel",release);
+ el.addEventListener("lostpointercapture",()=>{
+  keys[key]=false;
+ });
 }
 
 bindHold("leftBtn","left");
 bindHold("rightBtn","right");
 
-function jump() {
-  if (!player.onGround) return;
-
-  player.vy = -JUMP_POWER;
-  player.onGround = false;
-  player.state = "jump";
-  player.frame = 0;
+function jump(){
+ if(player.onGround&&!gameOver){
+  player.vy=-JUMP;
+  player.onGround=false;
+ }
 }
 
-const jumpBtn = document.getElementById("jumpBtn");
-
-if (jumpBtn) {
-  jumpBtn.addEventListener("pointerdown",e => {
-    e.preventDefault();
-    jump();
-  });
+function dash(){
+ if(!gameOver&&player.dash<=0){
+  player.x+=player.facing*125;
+  player.dash=.45;
+  player.invincible=.45;
+ }
 }
 
-window.addEventListener("keydown",e => {
-  if (e.key === "ArrowLeft" || e.key === "a")
-    keys.left = true;
-
-  if (e.key === "ArrowRight" || e.key === "d")
-    keys.right = true;
-
-  if (e.key === "ArrowUp" || e.key === " ")
-    jump();
+document.getElementById("jumpBtn")
+.addEventListener("pointerdown",e=>{
+ e.preventDefault();jump();
 });
 
-window.addEventListener("keyup",e => {
-  if (e.key === "ArrowLeft" || e.key === "a")
-    keys.left = false;
-
-  if (e.key === "ArrowRight" || e.key === "d")
-    keys.right = false;
+document.getElementById("dashBtn")
+.addEventListener("pointerdown",e=>{
+ e.preventDefault();dash();
 });
 
-window.addEventListener("blur",() => {
-  keys.left = false;
-  keys.right = false;
+addEventListener("keydown",e=>{
+ if(e.key==="ArrowLeft"||e.key==="a")keys.left=true;
+ if(e.key==="ArrowRight"||e.key==="d")keys.right=true;
+ if(e.key==="ArrowUp"||e.key===" ")jump();
+ if(e.key==="Shift")dash();
 });
 
-function update(dt) {
+addEventListener("keyup",e=>{
+ if(e.key==="ArrowLeft"||e.key==="a")keys.left=false;
+ if(e.key==="ArrowRight"||e.key==="d")keys.right=false;
+});
 
-  let moving = false;
+addEventListener("blur",()=>{
+ keys.left=false;keys.right=false;
+});
 
-  if (keys.left) {
-    player.x -= player.speed * dt;
-    player.facing = -1;
-    moving = true;
+function update(dt){
+
+ if(gameOver)return;
+
+ const moving=keys.left||keys.right;
+
+ if(keys.left){
+  player.x-=SPEED*dt;
+  player.facing=-1;
+ }
+ if(keys.right){
+  player.x+=SPEED*dt;
+  player.facing=1;
+ }
+
+ player.x=Math.max(60,Math.min(WORLD-60,player.x));
+
+ if(!player.onGround){
+  player.vy+=GRAVITY*dt;
+  player.y-=player.vy*dt;
+
+  if(player.y<=0){
+   player.y=0;
+   player.vy=0;
+   player.onGround=true;
   }
+ }
 
-  if (keys.right) {
-    player.x += player.speed * dt;
-    player.facing = 1;
-    moving = true;
-  }
+ player.state=!player.onGround
+  ?(player.vy>0?"fall":"jump")
+  :(moving?"run":"idle");
 
-  player.x = Math.max(50,player.x);
+ player.timer+=dt;
+ const anim=animation[player.state];
 
-  if (!player.onGround) {
-    player.vy += GRAVITY * dt;
-    player.y += player.vy * dt;
+ if(player.timer>=anim.delay){
+  player.timer=0;
+  player.frame++;
+ }
 
-    if (player.y <= 0) {
-      player.y = 0;
-      player.vy = 0;
-      player.onGround = true;
-      player.state = moving ? "run" : "idle";
-    } else {
-      player.state = player.vy < 0 ? "jump" : "fall";
-    }
-  } else {
-    player.state = moving ? "run" : "idle";
-  }
+ player.dash=Math.max(0,player.dash-dt);
+ player.invincible=Math.max(0,player.invincible-dt);
 
-  // Smooth camera follows the player.
-  const target = Math.max(0,player.x - W * 0.36);
+ // Moving obstacle: avoid it using jump or dash.
+ obstacle.x+=obstacle.direction*obstacle.speed*dt;
 
-  cameraX += (target-cameraX) * Math.min(1,dt*7);
+ if(obstacle.x<camera+100)obstacle.direction=1;
+ if(obstacle.x>camera+W+150)obstacle.direction=-1;
 
-  // Animation speed.
-  player.timer += dt;
+ const playerScreen=player.x-camera;
+ const obstacleScreen=obstacle.x-camera;
 
-  const delay = player.state === "idle" ? 0.16 : 0.105;
+ const close=Math.abs(playerScreen-obstacleScreen)<48;
+ const grounded=player.y<35;
 
-  if (player.timer >= delay) {
-    player.timer = 0;
-    player.frame++;
-  }
+ if(close&&grounded&&player.invincible<=0){
+  player.hp=Math.max(0,player.hp-10);
+  player.invincible=.8;
+ }
+
+ // Score for travelling forward.
+ score=Math.max(score,Math.floor(player.x/10));
+
+ const target=Math.max(0,player.x-W*.35);
+ camera+=(target-camera)*Math.min(1,dt*6);
+
+ if(player.hp<=0)gameOver=true;
+
+ hud.textContent="HP: "+player.hp+" | SCORE: "+score;
 }
 
-function drawBackground() {
+function drawBackground(){
+ if(!bgCache){
+  ctx.fillStyle="#080b18";
+  ctx.fillRect(0,0,W,H);
+  return;
+ }
 
-  if (!bg.complete || !bg.naturalWidth) {
-    ctx.fillStyle = "#080d20";
-    ctx.fillRect(0,0,W,H);
-    return;
-  }
+ const bw=bgCache.width;
+ const offset=-((camera*.55)%bw);
 
-  const tileW = H * bg.naturalWidth / bg.naturalHeight;
-
-  // Parallax scrolling and horizontal repeat.
-  const offset = -((cameraX * 0.65) % tileW);
-
-  for (let x = offset-tileW; x < W+tileW; x += tileW) {
-    ctx.drawImage(bg,x,0,tileW,H);
-  }
+ for(let x=offset-bw;x<W+bw;x+=bw){
+  ctx.drawImage(bgCache,x,0);
+ }
 }
 
-function drawPlayer() {
+function drawPlayer(){
+ const list=frames[player.state]||frames.idle;
+ if(!list||!list.length)return;
 
-  const list = prepared[player.state] || prepared.idle;
+ const frame=list[player.frame%list.length];
+ if(!frame)return;
 
-  if (!list || !list.length) return;
+ const height=Math.min(180,H*.32);
+ const width=height*frame.width/frame.height;
 
-  const frame = list[player.frame % list.length];
+ const x=player.x-camera;
+ const y=floorY-player.y;
 
-  const scale = CHARACTER_HEIGHT / frame.height;
-  const dw = frame.width * scale;
-  const dh = CHARACTER_HEIGHT;
+ ctx.save();
+ ctx.translate(x,y);
 
-  const screenX = player.x-cameraX;
-  const screenY = floorY-player.y;
+ if(player.facing<0)ctx.scale(-1,1);
 
-  ctx.save();
+ if(player.invincible>0&&Math.floor(performance.now()/90)%2===0){
+  ctx.globalAlpha=.5;
+ }
 
-  ctx.translate(screenX,screenY);
+ ctx.imageSmoothingEnabled=true;
+ ctx.imageSmoothingQuality="high";
 
-  if (player.facing === -1)
-    ctx.scale(-1,1);
-
-  // Ground shadow.
-  ctx.fillStyle = "rgba(0,0,0,0.3)";
-  ctx.beginPath();
-  ctx.ellipse(0,3,30,7,0,0,Math.PI*2);
-  ctx.fill();
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-
-  ctx.drawImage(
-    frame.image,
-    -dw/2,
-    -dh,
-    dw,
-    dh
-  );
-
-  ctx.restore();
+ ctx.drawImage(frame,-width/2,-height,width,height);
+ ctx.restore();
 }
 
-function drawHealth() {
-  const x = 18;
-  const y = 20;
-  const w = 170;
-  const h = 17;
+function drawObstacle(){
+ const x=obstacle.x-camera;
+ const y=floorY-25;
 
-  ctx.fillStyle = "#101010";
-  ctx.fillRect(x-3,y-3,w+6,h+6);
+ ctx.save();
+ ctx.fillStyle="#ff5b4d";
+ ctx.shadowColor="#ff3b30";
+ ctx.shadowBlur=14;
 
-  ctx.fillStyle = "#00e5ff";
-  ctx.fillRect(x,y,w,h);
+ ctx.beginPath();
+ ctx.arc(x,y,obstacle.radius,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.shadowBlur=0;
+ ctx.fillStyle="#fff";
+ ctx.beginPath();
+ ctx.arc(x,y,7,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.restore();
 }
 
-function gameLoop(time) {
+function drawGameOver(){
+ if(!gameOver)return;
 
-  const dt = Math.min((time-lastTime)/1000 || 0,0.033);
-  lastTime = time;
+ ctx.fillStyle="rgba(0,0,0,.75)";
+ ctx.fillRect(0,0,W,H);
 
-  update(dt);
-
-  ctx.clearRect(0,0,W,H);
-
-  drawBackground();
-  drawPlayer();
-  drawHealth();
-
-  requestAnimationFrame(gameLoop);
+ ctx.fillStyle="white";
+ ctx.textAlign="center";
+ ctx.font="bold 30px Arial";
+ ctx.fillText("GAME OVER",W/2,H/2);
+ ctx.font="18px Arial";
+ ctx.fillText("Refresh to restart",W/2,H/2+38);
 }
 
-requestAnimationFrame(gameLoop);
+function loop(time){
+ const dt=Math.min((time-last)/1000||0,.025);
+ last=time;
+
+ update(dt);
+
+ drawBackground();
+ drawObstacle();
+ drawPlayer();
+ drawGameOver();
+
+ requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
 
 })();
